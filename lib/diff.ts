@@ -34,16 +34,20 @@ export const DEFAULT_EXCLUDES = [
   '*.map',
 ];
 
-/** Patterns to apply, from the defaults plus AI_COMMIT_EXCLUDE, or none if disabled. */
-export const configuredExcludes = (env: NodeJS.ProcessEnv = process.env): string[] => {
-  if (env.AI_COMMIT_DISABLE_EXCLUDES === '1') return [];
+export interface ExcludeSettings {
+  /** Extra patterns from the user's configuration. */
+  exclude?: string[];
+  /** Send every file, lockfiles included. */
+  disableExcludes?: boolean;
+}
 
-  const extra = (env.AI_COMMIT_EXCLUDE || '')
-    .split(',')
-    .map((pattern) => pattern.trim())
-    .filter(Boolean);
-
-  return [...DEFAULT_EXCLUDES, ...extra];
+/** Patterns to apply: the defaults plus the user's own, or none when disabled. */
+export const configuredExcludes = ({
+  exclude = [],
+  disableExcludes = false,
+}: ExcludeSettings = {}): string[] => {
+  if (disableExcludes) return [];
+  return [...DEFAULT_EXCLUDES, ...exclude];
 };
 
 /**

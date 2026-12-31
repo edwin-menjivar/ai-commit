@@ -44,8 +44,58 @@ export const getStagedDiff = (): string => {
   return git(['diff', '--cached']);
 };
 
-export const commitChanges = (message: string): void => {
-  gitInherit(['commit', '-m', message]);
+/** Stage every change to tracked files, like `git commit -a` does. Untracked files are left alone. */
+export const stageTrackedChanges = (): void => {
+  gitInherit(['add', '--update']);
+};
+
+export interface CommitOptions {
+  /** Open the editor with the message pre-filled instead of committing it as is. */
+  edit?: boolean;
+}
+
+export const commitChanges = (message: string, { edit = false }: CommitOptions = {}): void => {
+  gitInherit(edit ? ['commit', '--edit', '-m', message] : ['commit', '-m', message]);
+};
+
+/** Absolute path to the top of the working tree, or null outside a repository. */
+export const getRepoRoot = (): string | null => {
+  try {
+    return execFileSync('git', ['rev-parse', '--show-toplevel'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return null;
+  }
+};
+
+/** True when `ref` names a commit (a branch, tag, SHA or expression like HEAD~3). */
+export const revisionExists = (ref: string): boolean => refExists(ref);
+
+/** The most recent tag reachable from HEAD, or null when the repository has none. */
+export const getLatestTag = (): string | null => {
+  try {
+    return (
+      execFileSync('git', ['describe', '--tags', '--abbrev=0'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim() || null
+    );
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Subjects and bodies of the commits in `range` (e.g. `v1.0.0..HEAD`, or a
+ * single ref for everything reachable from it), newest first, merges left out.
+ * Each commit is separated by a blank line so the model can tell them apart.
+ */
+export const getCommitLog = (range: string): string => {
+  return git(['log', range, '--no-merges', '--pretty=format:%h %s%n%b%n'])
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 };
 
 export const getCurrentBranch = (): string => {
@@ -139,6 +189,23 @@ export const checkoutBranch = (branchName: string): void => {
  */
 export const getGitDir = (): string => {
   return git(['rev-parse', '--absolute-git-dir']).trim();
+};
+
+/**
+ * The editor git would use: core.editor, then GIT_EDITOR, VISUAL, EDITOR, then
+ * git's own default. May include arguments ("code --wait"). Null if git cannot say.
+ */
+export const getEditor = (): string | null => {
+  try {
+    return (
+      execFileSync('git', ['var', 'GIT_EDITOR'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim() || null
+    );
+  } catch {
+    return null;
+  }
 };
 
 /** Absolute path to the hooks directory, honouring core.hooksPath and worktrees. */

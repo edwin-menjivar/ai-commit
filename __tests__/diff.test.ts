@@ -12,14 +12,14 @@ describe('configuredExcludes', () => {
     expect(configuredExcludes({})).toEqual(DEFAULT_EXCLUDES);
   });
 
-  it('should append comma-separated patterns from AI_COMMIT_EXCLUDE', () => {
-    const result = configuredExcludes({ AI_COMMIT_EXCLUDE: 'dist/**, *.snap ,,' });
+  it('should append the configured patterns to the defaults', () => {
+    const result = configuredExcludes({ exclude: ['dist/**', '*.snap'] });
 
     expect(result).toEqual([...DEFAULT_EXCLUDES, 'dist/**', '*.snap']);
   });
 
   it('should return nothing when excludes are disabled', () => {
-    expect(configuredExcludes({ AI_COMMIT_DISABLE_EXCLUDES: '1', AI_COMMIT_EXCLUDE: '*.snap' })).toEqual([]);
+    expect(configuredExcludes({ disableExcludes: true, exclude: ['*.snap'] })).toEqual([]);
   });
 });
 

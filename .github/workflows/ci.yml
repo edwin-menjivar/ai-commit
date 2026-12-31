@@ -52,6 +52,22 @@ jobs:
             echo "expected a non-zero exit with nothing staged" >&2
             exit 1
           fi
+          # config works without a key and reports the repo's settings file.
+          node dist/bin/ai-commit.js config | grep -q 'OPENAI_API_KEY'
+          # changelog finds commits but must fail cleanly without a key.
+          if OPENAI_API_KEY= node dist/bin/ai-commit.js changelog --print 2>err.txt; then
+            echo "expected a non-zero exit without an API key" >&2
+            exit 1
+          fi
+          grep -q 'OPENAI_API_KEY is not set' err.txt
+          # A malformed settings file is reported, not ignored.
+          echo '{ nope' > .ai-commit.json
+          if node dist/bin/ai-commit.js config 2>err.txt; then
+            echo "expected a non-zero exit for a malformed .ai-commit.json" >&2
+            exit 1
+          fi
+          grep -q 'Could not parse' err.txt
+          rm .ai-commit.json err.txt
 
       - name: Check the publishable package contents
         run: npm pack --dry-run

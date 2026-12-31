@@ -8,6 +8,7 @@
   },
   "files": [
     "dist",
+    "schema",
     "README.md",
     "LICENSE"
   ],
@@ -24,19 +25,24 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "check": "npm run typecheck && npm run lint && npm run format:check && npm test",
     "prepare": "npm run build",
     "prepublishOnly": "npm run typecheck && npm run lint && npm test && npm run build"
   },
   "keywords": [
-    "git",
     "ai",
+    "changelog",
+    "cli",
+    "code-review",
     "commit",
     "commit-message",
-    "pull-request",
-    "code-review",
-    "openai",
+    "conventional-commits",
+    "git",
+    "git-hook",
+    "llm",
     "ollama",
-    "cli"
+    "openai",
+    "pull-request"
   ],
   "author": "Edwin Menjivar",
   "license": "MIT",
