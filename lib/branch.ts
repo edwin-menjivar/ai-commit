@@ -20,9 +20,7 @@ import { generateBranchNameSuggestions } from './ai';
 import { selectBranchName } from './formatter';
 import { confirm } from './prompt';
 import { CommandOptions, makeStatus, nothingToPrint } from './output';
-
-// git allows more than this, but AI-suggested names should stay conventional.
-const VALID_BRANCH_NAME = /^[a-z0-9]([a-z0-9._\-/]*[a-z0-9])?$/;
+import { VALID_BRANCH_NAME } from './message';
 
 export const suggestBranchName = async ({ print = false }: CommandOptions = {}): Promise<void> => {
   const status = makeStatus(print);

@@ -4,8 +4,18 @@
 
 import * as readline from 'readline';
 import * as fs from 'fs';
+import { spawnSync } from 'child_process';
 import * as gitModule from '../lib/git';
-import { confirmCommitMessage, confirmPRDescription, displayCodeReview } from '../lib/formatter';
+import {
+  confirmCommitMessage,
+  confirmPRDescription,
+  displayCodeReview,
+  confirmChangelog,
+  selectBranchName,
+} from '../lib/formatter';
+
+jest.mock('child_process');
+const mockSpawnSync = spawnSync as jest.MockedFunction<typeof spawnSync>;
 
 // Mock readline
 jest.mock('readline');
@@ -66,7 +76,7 @@ describe('Formatter Module', () => {
       const result = await confirmCommitMessage(testMessage);
 
       expect(mockConsoleLog).toHaveBeenCalledWith(`\n🤖 Generated commit message:`);
-      expect(mockConsoleLog).toHaveBeenCalledWith(`   "${testMessage}"\n`);
+      expect(mockConsoleLog).toHaveBeenCalledWith(`   "${testMessage}"`);
       expect(result).toBe(testMessage);
       expect(mockRlInterface.close).toHaveBeenCalled();
     });
@@ -148,7 +158,7 @@ describe('Formatter Module', () => {
 
       const result = await confirmCommitMessage(testMessage);
 
-      expect(mockConsoleLog).toHaveBeenCalledWith('Please answer y, n, or q.');
+      expect(mockConsoleLog).toHaveBeenCalledWith('Please answer y, n or q.');
       expect(result).toBe(testMessage);
     });
 
@@ -265,7 +275,51 @@ describe('Formatter Module', () => {
       expect(mockConsoleLog).toHaveBeenCalledWith(
         `✅ PR description saved to: ${OUT_DIR}/pr-description-feature-test.md`
       );
-      expect(mockConsoleLog).toHaveBeenCalledWith('Open the file above to edit it.');
+      expect(mockConsoleLog).toHaveBeenCalledWith(expect.stringContaining('No editor configured'));
+    });
+
+    it('should open the saved file in the configured editor when user types "e"', async () => {
+      mockGit.getEditor.mockReturnValue('code --wait');
+      mockSpawnSync.mockReturnValue({ status: 0 } as any);
+
+      mockRlInterface.question.mockImplementationOnce(
+        (_prompt: string, callback: (answer: string) => void) => {
+          callback('e');
+        }
+      );
+
+      await confirmPRDescription('PR content', 'feature/test');
+
+      expect(mockSpawnSync).toHaveBeenCalledWith(
+        `code --wait '${OUT_DIR}/pr-description-feature-test.md'`,
+        expect.objectContaining({ shell: true, stdio: 'inherit' })
+      );
+    });
+
+    it('should report an editor that fails to start', async () => {
+      mockGit.getEditor.mockReturnValue('vim');
+      mockSpawnSync.mockReturnValue({ status: null, error: new Error('spawn vim ENOENT') } as any);
+
+      mockRlInterface.question.mockImplementationOnce(
+        (_prompt: string, callback: (answer: string) => void) => {
+          callback('edit');
+        }
+      );
+
+      await confirmPRDescription('PR content', 'feature/test');
+
+      expect(mockConsoleError).toHaveBeenCalledWith(expect.stringContaining('spawn vim ENOENT'));
+    });
+
+    it('should not save when stdin closes before an answer', async () => {
+      mockRlInterface.on.mockImplementationOnce((event: string, handler: () => void) => {
+        if (event === 'close') handler();
+      });
+
+      await confirmPRDescription('PR content', 'feature/test');
+
+      expect(mockFs.writeFileSync).not.toHaveBeenCalled();
+      expect(mockConsoleLog).toHaveBeenCalledWith('No input available. PR description not saved.');
     });
 
     it('should not save when user types "n"', async () => {
@@ -510,7 +564,7 @@ describe('confirmCommitMessage with regenerate', () => {
     const result = await confirmCommitMessage('feat: first try', { regenerate });
 
     expect(regenerate).toHaveBeenCalledTimes(1);
-    expect(mockConsoleLog).toHaveBeenCalledWith('   "feat: second try"\n');
+    expect(mockConsoleLog).toHaveBeenCalledWith('   "feat: second try"');
     expect(result).toBe('feat: second try');
   });
 
@@ -530,7 +584,7 @@ describe('confirmCommitMessage with regenerate', () => {
     const result = await confirmCommitMessage('feat: a');
 
     expect(result).toBe('feat: a');
-    expect(mockConsoleLog).toHaveBeenCalledWith('Please answer y, n, or q.');
+    expect(mockConsoleLog).toHaveBeenCalledWith('Please answer y, n or q.');
   });
 
   it('should not count regenerations towards the invalid-answer limit', async () => {
@@ -541,5 +595,201 @@ describe('confirmCommitMessage with regenerate', () => {
 
     expect(regenerate).toHaveBeenCalledTimes(4);
     expect(result).toBe('feat: again');
+  });
+});
+
+describe('confirmCommitMessage with edit', () => {
+  let question: jest.Mock;
+
+  const answers = (...replies: string[]) => {
+    for (const reply of replies) {
+      question.mockImplementationOnce((_prompt: string, callback: (answer: string) => void) =>
+        callback(reply)
+      );
+    }
+  };
+
+  beforeEach(() => {
+    question = jest.fn();
+    mockReadline.createInterface.mockReturnValue({ question, close: jest.fn(), on: jest.fn() } as any);
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('should offer the edit choice only when a callback is given', async () => {
+    answers('y');
+    await confirmCommitMessage('feat: a', { edit: jest.fn() });
+    expect(question.mock.calls[0][0]).toContain('[e]dit');
+
+    answers('y');
+    await confirmCommitMessage('feat: a');
+    expect(question.mock.calls[1][0]).not.toContain('[e]dit');
+  });
+
+  it.each(['e', 'edit'])(
+    'should hand the current message to the editor on %p and return null',
+    async (answer) => {
+      const edit = jest.fn();
+      answers(answer);
+
+      const result = await confirmCommitMessage('feat: a', { edit });
+
+      expect(edit).toHaveBeenCalledWith('feat: a');
+      expect(result).toBeNull();
+    }
+  );
+
+  it('should edit the regenerated message, not the original', async () => {
+    const edit = jest.fn();
+    const regenerate = jest.fn().mockResolvedValue('feat: b');
+    answers('r', 'e');
+
+    await confirmCommitMessage('feat: a', { regenerate, edit });
+
+    expect(edit).toHaveBeenCalledWith('feat: b');
+  });
+
+  it('should treat e as invalid when editing is unavailable', async () => {
+    answers('e', 'y');
+
+    const result = await confirmCommitMessage('feat: a', { regenerate: jest.fn() });
+
+    expect(result).toBe('feat: a');
+    expect(mockConsoleLog).toHaveBeenCalledWith('Please answer y, n, r or q.');
+  });
+
+  it('should print a body indented under the subject', async () => {
+    answers('y');
+
+    await confirmCommitMessage('feat: a\n\n- first\n- second');
+
+    expect(mockConsoleLog).toHaveBeenCalledWith('   "feat: a"');
+    expect(mockConsoleLog).toHaveBeenCalledWith('   - first');
+    expect(mockConsoleLog).toHaveBeenCalledWith('   - second');
+  });
+});
+
+describe('confirmChangelog', () => {
+  let question: jest.Mock;
+  let on: jest.Mock;
+
+  beforeEach(() => {
+    question = jest.fn();
+    on = jest.fn();
+    mockReadline.createInterface.mockReturnValue({ question, close: jest.fn(), on } as any);
+    mockGit.getGitDir.mockReturnValue(GIT_DIR);
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it.each(['', 'y', 'yes'])('should save on %p with the range in the filename', async (answer) => {
+    question.mockImplementationOnce((_prompt: string, callback: (a: string) => void) => callback(answer));
+
+    await confirmChangelog('## [Unreleased]\n\n- thing', 'v1.0.0..HEAD');
+
+    expect(mockConsoleLog).toHaveBeenCalledWith('\n📋 Generated changelog for v1.0.0..HEAD:');
+    expect(mockFs.writeFileSync).toHaveBeenCalledWith(
+      `${OUT_DIR}/changelog-v1-0-0--HEAD.md`,
+      '## [Unreleased]\n\n- thing\n'
+    );
+  });
+
+  it('should not save on n', async () => {
+    question.mockImplementationOnce((_prompt: string, callback: (a: string) => void) => callback('n'));
+
+    await confirmChangelog('text', 'v1.0.0..HEAD');
+
+    expect(mockFs.writeFileSync).not.toHaveBeenCalled();
+    expect(mockConsoleLog).toHaveBeenCalledWith('Changelog not saved.');
+  });
+
+  it('should not save when stdin closes', async () => {
+    on.mockImplementationOnce((event: string, handler: () => void) => {
+      if (event === 'close') handler();
+    });
+
+    await confirmChangelog('text', 'v1.0.0..HEAD');
+
+    expect(mockFs.writeFileSync).not.toHaveBeenCalled();
+  });
+});
+
+describe('selectBranchName', () => {
+  let question: jest.Mock;
+  let on: jest.Mock;
+  const suggestions = ['feat/a', 'fix/b', 'docs/c'];
+
+  beforeEach(() => {
+    question = jest.fn();
+    on = jest.fn();
+    mockReadline.createInterface.mockReturnValue({ question, close: jest.fn(), on } as any);
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  const answer = (reply: string) =>
+    question.mockImplementationOnce((_prompt: string, callback: (a: string) => void) => callback(reply));
+
+  it('should list the suggestions', async () => {
+    answer('1');
+
+    await selectBranchName(suggestions);
+
+    expect(mockConsoleLog).toHaveBeenCalledWith('   1. feat/a');
+    expect(mockConsoleLog).toHaveBeenCalledWith('   3. docs/c');
+  });
+
+  it('should return the numbered suggestion', async () => {
+    answer(' 2 ');
+
+    expect(await selectBranchName(suggestions)).toBe('fix/b');
+  });
+
+  it('should return a typed name', async () => {
+    answer('chore/custom');
+
+    expect(await selectBranchName(suggestions)).toBe('chore/custom');
+  });
+
+  it('should treat an out-of-range number as a typed name', async () => {
+    answer('7');
+
+    expect(await selectBranchName(suggestions)).toBe('7');
+  });
+
+  it.each(['q', 'Quit', ''])('should cancel on %p', async (reply) => {
+    answer(reply);
+
+    expect(await selectBranchName(suggestions)).toBeNull();
+    expect(mockConsoleLog).toHaveBeenCalledWith('Branch creation cancelled.');
+  });
+
+  it('should cancel when stdin closes', async () => {
+    on.mockImplementationOnce((event: string, handler: () => void) => {
+      if (event === 'close') handler();
+    });
+
+    expect(await selectBranchName(suggestions)).toBeNull();
+    expect(mockConsoleLog).toHaveBeenCalledWith('No input available. Branch creation cancelled.');
+  });
+});
+
+describe('displayCodeReview on closed stdin', () => {
+  it('should not save and not hang', async () => {
+    const on = jest.fn((event: string, handler: () => void) => {
+      if (event === 'close') handler();
+    });
+    mockReadline.createInterface.mockReturnValue({ question: jest.fn(), close: jest.fn(), on } as any);
+
+    await displayCodeReview('review');
+
+    expect(mockFs.writeFileSync).not.toHaveBeenCalled();
+    expect(mockConsoleLog).toHaveBeenCalledWith('Review not saved.');
   });
 });

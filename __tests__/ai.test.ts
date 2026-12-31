@@ -22,10 +22,14 @@ jest.mock('dotenv', () => ({
   config: jest.fn(),
 }));
 
-// Mock path
-jest.mock('path', () => ({
-  join: jest.fn().mockReturnValue('.env'),
+// No .env or config file on disk, so the tests see only the environment they set up.
+jest.mock('fs', () => ({
+  ...jest.requireActual('fs'),
+  existsSync: jest.fn().mockReturnValue(false),
 }));
+
+// Keep config lookups away from the real repository.
+jest.mock('../lib/git');
 
 import OpenAI from 'openai';
 import {
@@ -33,9 +37,14 @@ import {
   generatePRDescription,
   performCodeReview,
   generateBranchNameSuggestions,
+  generateChangelog,
   describeApiError,
   resetClient,
 } from '../lib/ai';
+import { resetConfig } from '../lib/config';
+
+/** The user prompt of the first request made. */
+const firstPrompt = (): string => mockChatCompletions.create.mock.calls[0][0].messages[1].content;
 
 const MockedOpenAI = OpenAI as unknown as jest.Mock;
 
@@ -49,6 +58,7 @@ describe('AI Module', () => {
   afterEach(() => {
     jest.clearAllMocks();
     resetClient();
+    resetConfig();
     delete process.env.OPENAI_API_BASE;
     delete process.env.OPENAI_API_KEY;
     delete process.env.OPENAI_MODEL;
@@ -74,6 +84,7 @@ describe('AI Module', () => {
       expect(mockChatCompletions.create).toHaveBeenCalledWith({
         model: 'gpt-4',
         messages: [
+          { role: 'system', content: expect.any(String) },
           {
             role: 'user',
             content: expect.stringContaining('Generate a concise, conventional commit message'),
@@ -144,11 +155,11 @@ describe('AI Module', () => {
       await generateCommitMessage('test diff');
 
       const callArgs = mockChatCompletions.create.mock.calls[0][0];
-      const prompt = callArgs.messages[0].content;
+      const prompt = callArgs.messages[1].content;
 
-      expect(prompt).toContain('feat(auth): add user login functionality');
-      expect(prompt).toContain('fix(ui): resolve button alignment issue');
-      expect(prompt).toContain('docs(readme): update installation instructions');
+      expect(prompt).toContain('feat(auth): add password reset flow');
+      expect(prompt).toContain('type(scope): description');
+      expect(prompt).toContain('Reply with the subject line only');
     });
   });
 
@@ -175,6 +186,7 @@ describe('AI Module', () => {
       expect(mockChatCompletions.create).toHaveBeenCalledWith({
         model: 'gpt-4',
         messages: [
+          { role: 'system', content: expect.any(String) },
           {
             role: 'user',
             content: expect.stringContaining('Generate a comprehensive pull request description'),
@@ -203,7 +215,7 @@ describe('AI Module', () => {
       await generatePRDescription('commits', 'diff', 'feature/amazing-feature');
 
       const callArgs = mockChatCompletions.create.mock.calls[0][0];
-      const prompt = callArgs.messages[0].content;
+      const prompt = callArgs.messages[1].content;
 
       expect(prompt).toContain('Branch: feature/amazing-feature');
       expect(prompt).toContain('Commits in this branch:');
@@ -226,7 +238,7 @@ describe('AI Module', () => {
       await generatePRDescription('commits', 'diff', 'branch');
 
       const callArgs = mockChatCompletions.create.mock.calls[0][0];
-      const prompt = callArgs.messages[0].content;
+      const prompt = callArgs.messages[1].content;
 
       expect(prompt).toContain('Format it in Markdown');
       expect(prompt).toContain('1. A clear title');
@@ -258,6 +270,7 @@ describe('AI Module', () => {
       expect(mockChatCompletions.create).toHaveBeenCalledWith({
         model: 'gpt-4',
         messages: [
+          { role: 'system', content: expect.any(String) },
           {
             role: 'user',
             content: expect.stringContaining('Perform a thorough code review'),
@@ -308,7 +321,7 @@ describe('AI Module', () => {
       await performCodeReview('test diff');
 
       const callArgs = mockChatCompletions.create.mock.calls[0][0];
-      const prompt = callArgs.messages[0].content;
+      const prompt = callArgs.messages[1].content;
 
       expect(prompt).toContain('1. **Code Quality**');
       expect(prompt).toContain('2. **Potential Bugs**');
@@ -334,7 +347,7 @@ describe('AI Module', () => {
       await performCodeReview('test diff');
 
       const callArgs = mockChatCompletions.create.mock.calls[0][0];
-      const prompt = callArgs.messages[0].content;
+      const prompt = callArgs.messages[1].content;
 
       expect(prompt).toContain('Provide specific, actionable feedback');
       expect(prompt).toContain('line references when possible');
@@ -362,6 +375,7 @@ describe('AI Module', () => {
   describe('OpenAI Configuration', () => {
     it('should not construct a client until a request is made', () => {
       resetClient();
+      resetConfig();
       MockedOpenAI.mockClear();
 
       // Importing and calling help-only paths must not require credentials.
@@ -370,6 +384,7 @@ describe('AI Module', () => {
 
     it('should throw an actionable error when the API key is missing', async () => {
       resetClient();
+      resetConfig();
       delete process.env.OPENAI_API_KEY;
 
       await expect(generateCommitMessage('diff')).rejects.toThrow(/OPENAI_API_KEY is not set/);
@@ -377,6 +392,7 @@ describe('AI Module', () => {
 
     it('should pass the API key to the client', async () => {
       resetClient();
+      resetConfig();
       MockedOpenAI.mockClear();
       mockChatCompletions.create.mockResolvedValue({
         choices: [{ message: { content: 'feat: x' } }],
@@ -389,6 +405,7 @@ describe('AI Module', () => {
 
     it('should honour OPENAI_API_BASE for local or self-hosted models', async () => {
       resetClient();
+      resetConfig();
       MockedOpenAI.mockClear();
       process.env.OPENAI_API_BASE = 'http://localhost:11434/v1';
       mockChatCompletions.create.mockResolvedValue({
@@ -404,6 +421,7 @@ describe('AI Module', () => {
 
     it('should reuse a single client across requests', async () => {
       resetClient();
+      resetConfig();
       MockedOpenAI.mockClear();
       mockChatCompletions.create.mockResolvedValue({
         choices: [{ message: { content: 'feat: x' } }],
@@ -417,7 +435,7 @@ describe('AI Module', () => {
   });
 
   describe('large diffs', () => {
-    const getPrompt = (): string => mockChatCompletions.create.mock.calls[0][0].messages[0].content;
+    const getPrompt = (): string => mockChatCompletions.create.mock.calls[0][0].messages[1].content;
 
     beforeEach(() => {
       mockChatCompletions.create.mockResolvedValue({
@@ -452,7 +470,7 @@ describe('AI Module', () => {
   });
 
   describe('secret redaction', () => {
-    const getPrompt = (): string => mockChatCompletions.create.mock.calls[0][0].messages[0].content;
+    const getPrompt = (): string => mockChatCompletions.create.mock.calls[0][0].messages[1].content;
     let warn: jest.SpyInstance;
 
     beforeEach(() => {
@@ -553,7 +571,7 @@ describe('generated file exclusion', () => {
     'diff --git a/package-lock.json b/package-lock.json\n--- a/package-lock.json\n+++ b/package-lock.json\n+  "version": "9.9.9"\n';
   const source =
     'diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n+export const x = 1;\n';
-  const getPrompt = (): string => mockChatCompletions.create.mock.calls[0][0].messages[0].content;
+  const getPrompt = (): string => mockChatCompletions.create.mock.calls[0][0].messages[1].content;
 
   beforeEach(() => {
     process.env.OPENAI_API_KEY = 'test-api-key';
@@ -563,6 +581,7 @@ describe('generated file exclusion', () => {
   afterEach(() => {
     jest.clearAllMocks();
     resetClient();
+    resetConfig();
     delete process.env.OPENAI_API_KEY;
     delete process.env.AI_COMMIT_EXCLUDE;
     delete process.env.AI_COMMIT_DISABLE_EXCLUDES;
@@ -600,6 +619,7 @@ describe('generated file exclusion', () => {
 
 describe('describeApiError', () => {
   afterEach(() => {
+    resetConfig();
     delete process.env.OPENAI_API_BASE;
     delete process.env.OPENAI_MODEL;
     delete process.env.AI_COMMIT_TIMEOUT_MS;
@@ -656,6 +676,166 @@ describe('describeApiError', () => {
     await expect(generateCommitMessage('diff --git a/f b/f\n+x')).rejects.toThrow(/OPENAI_API_KEY/);
 
     resetClient();
+    resetConfig();
     delete process.env.OPENAI_API_KEY;
+  });
+});
+
+describe('configurable prompts', () => {
+  const reply = (content: string) =>
+    mockChatCompletions.create.mockResolvedValue({ choices: [{ message: { content } }] });
+
+  beforeEach(() => {
+    process.env.OPENAI_API_KEY = 'test-api-key';
+    reply('feat: x');
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+    resetClient();
+    resetConfig();
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith('AI_COMMIT_') || key.startsWith('OPENAI_')) delete process.env[key];
+    }
+  });
+
+  it('should send a system message that forbids commentary', async () => {
+    await generateCommitMessage('diff');
+
+    const messages = mockChatCompletions.create.mock.calls[0][0].messages;
+    expect(messages[0].role).toBe('system');
+    expect(messages[0].content).toMatch(/no commentary/i);
+  });
+
+  it('should ask for the subject only by default', async () => {
+    await generateCommitMessage('diff');
+
+    expect(firstPrompt()).toContain('Reply with the subject line only');
+    expect(mockChatCompletions.create.mock.calls[0][0].max_tokens).toBe(100);
+  });
+
+  it('should ask for a body and allow more tokens when AI_COMMIT_BODY is set', async () => {
+    process.env.AI_COMMIT_BODY = '1';
+
+    await generateCommitMessage('diff');
+
+    expect(firstPrompt()).toContain('write a body');
+    expect(mockChatCompletions.create.mock.calls[0][0].max_tokens).toBeGreaterThan(100);
+  });
+
+  it('should keep the body when one was requested and drop it otherwise', async () => {
+    reply('feat: x\n\n- did a thing');
+
+    expect(await generateCommitMessage('diff')).toBe('feat: x');
+
+    process.env.AI_COMMIT_BODY = 'true';
+    resetConfig();
+
+    expect(await generateCommitMessage('diff')).toBe('feat: x\n\n- did a thing');
+  });
+
+  it('should clean fences and quotes from the generated message', async () => {
+    reply('```\n"feat: x"\n```');
+
+    expect(await generateCommitMessage('diff')).toBe('feat: x');
+  });
+
+  it('should pass the configured language to every prose prompt', async () => {
+    process.env.AI_COMMIT_LANGUAGE = 'Spanish';
+
+    await generateCommitMessage('diff');
+    await generatePRDescription('commits', 'diff', 'feat/x');
+    await performCodeReview('diff');
+    await generateChangelog('log', 'v1..HEAD');
+
+    for (const call of mockChatCompletions.create.mock.calls) {
+      expect(call[0].messages[1].content).toContain('Write all prose in Spanish');
+    }
+  });
+
+  it('should not mention a language when none is configured', async () => {
+    await generateCommitMessage('diff');
+
+    expect(firstPrompt()).not.toContain('Write all prose in');
+  });
+
+  it('should suggest the configured scopes', async () => {
+    process.env.AI_COMMIT_SCOPES = 'api, web';
+
+    await generateCommitMessage('diff');
+
+    expect(firstPrompt()).toContain('Prefer one of these scopes when it fits: api, web');
+  });
+
+  it('should append the user instructions to the commit prompt', async () => {
+    process.env.AI_COMMIT_INSTRUCTIONS = 'Mention the ticket number from the branch name.';
+
+    await generateCommitMessage('diff');
+
+    expect(firstPrompt()).toContain(
+      'Additional instructions:\nMention the ticket number from the branch name.'
+    );
+  });
+
+  it('should honour AI_COMMIT_MAX_DIFF_CHARS', async () => {
+    process.env.AI_COMMIT_MAX_DIFF_CHARS = '100';
+
+    await generateCommitMessage('diff --git a/f b/f\n' + '+x'.repeat(200));
+
+    expect(firstPrompt()).toContain('diff truncated');
+  });
+
+  it('should pass the timeout and base URL from config to the client', async () => {
+    process.env.AI_COMMIT_TIMEOUT_MS = '5000';
+    process.env.OPENAI_API_BASE = 'http://localhost:11434/v1';
+    MockedOpenAI.mockClear();
+
+    await generateCommitMessage('diff');
+
+    expect(MockedOpenAI).toHaveBeenCalledWith(
+      expect.objectContaining({ timeout: 5000, baseURL: 'http://localhost:11434/v1' })
+    );
+  });
+
+  it('should use the default base URL when none is configured', async () => {
+    MockedOpenAI.mockClear();
+
+    await generateCommitMessage('diff');
+
+    expect(MockedOpenAI).toHaveBeenCalledWith(
+      expect.objectContaining({ baseURL: 'https://api.openai.com/v1' })
+    );
+  });
+
+  describe('generateChangelog', () => {
+    it('should send the commit log and ask for Keep a Changelog sections', async () => {
+      reply('## [Unreleased]\n\n### Added\n\n- thing');
+
+      const result = await generateChangelog('abc1234 feat: thing', 'v1.0.0..HEAD');
+
+      expect(firstPrompt()).toContain('v1.0.0..HEAD');
+      expect(firstPrompt()).toContain('abc1234 feat: thing');
+      expect(firstPrompt()).toContain('### Added');
+      expect(firstPrompt()).toContain('Do not invent changes');
+      expect(mockChatCompletions.create.mock.calls[0][0].temperature).toBe(0.3);
+      expect(result).toBe('## [Unreleased]\n\n### Added\n\n- thing');
+    });
+
+    it('should truncate a very long commit log', async () => {
+      process.env.AI_COMMIT_MAX_DIFF_CHARS = '200';
+
+      await generateChangelog('abc1234 feat: thing\n'.repeat(50), 'v1.0.0..HEAD');
+
+      expect(firstPrompt()).toContain('commit log truncated');
+    });
+
+    it('should not redact or filter the commit log as if it were a diff', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation();
+
+      await generateChangelog('abc1234 chore: bump package-lock.json', 'v1.0.0..HEAD');
+
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
   });
 });

@@ -1,0 +1,64 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/edwin-menjivar/ai-commit/main/schema/ai-commit.schema.json",
+  "title": "ai-commit settings",
+  "description": "Settings for ai-commit, read from .ai-commit.json at the repository root or ~/.config/ai-commit/config.json. Credentials never belong here: put OPENAI_API_KEY in a .env file or the environment.",
+  "type": "object",
+  "additionalProperties": false,
+  "patternProperties": {
+    "^(//|\\$).*": {
+      "description": "Keys starting with // or $ are ignored, so the file can carry comments and a $schema."
+    }
+  },
+  "properties": {
+    "model": {
+      "type": "string",
+      "description": "Model name sent to the API. Default: gpt-4o-mini. Environment: OPENAI_MODEL."
+    },
+    "apiBase": {
+      "type": "string",
+      "format": "uri",
+      "description": "Base URL of any OpenAI-compatible server, e.g. http://localhost:11434/v1 for Ollama. Environment: OPENAI_API_BASE."
+    },
+    "timeoutMs": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "How long to wait for the model, in milliseconds. Default: 120000. Environment: AI_COMMIT_TIMEOUT_MS."
+    },
+    "language": {
+      "type": "string",
+      "description": "Language for generated prose, e.g. \"Spanish\". Commit types, scopes and identifiers stay as they are. Environment: AI_COMMIT_LANGUAGE."
+    },
+    "instructions": {
+      "type": "string",
+      "description": "Free-form instructions appended to the commit message prompt. Environment: AI_COMMIT_INSTRUCTIONS."
+    },
+    "body": {
+      "type": "boolean",
+      "description": "Ask for a commit body (bullet points under the subject) for non-trivial changes. Default: false. Environment: AI_COMMIT_BODY."
+    },
+    "exclude": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Extra globs for files whose contents are left out of the diff sent to the model, e.g. [\"dist/**\", \"*.snap\"]. Environment: AI_COMMIT_EXCLUDE."
+    },
+    "disableExcludes": {
+      "type": "boolean",
+      "description": "Send every file, lockfiles included. Default: false. Environment: AI_COMMIT_DISABLE_EXCLUDES."
+    },
+    "disableRedaction": {
+      "type": "boolean",
+      "description": "Send diffs without redacting secrets. Not recommended. Default: false. Environment: AI_COMMIT_DISABLE_REDACTION."
+    },
+    "maxDiffChars": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "Diffs longer than this many characters are truncated before sending. Default: 48000. Environment: AI_COMMIT_MAX_DIFF_CHARS."
+    },
+    "scopes": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Scopes the model should prefer in type(scope): description, e.g. [\"api\", \"web\"]. Environment: AI_COMMIT_SCOPES."
+    }
+  }
+}

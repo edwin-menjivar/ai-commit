@@ -17,6 +17,12 @@ import {
   checkoutBranch,
   branchExists,
   getHooksDir,
+  stageTrackedChanges,
+  getRepoRoot,
+  revisionExists,
+  getLatestTag,
+  getCommitLog,
+  getEditor,
 } from '../lib/git';
 
 // Mock child_process
@@ -436,5 +442,122 @@ describe('getHooksDir', () => {
     mockedExecFileSync.mockReturnValue('/custom/hooks\n');
 
     expect(getHooksDir()).toBe('/custom/hooks');
+  });
+});
+
+describe('stageTrackedChanges', () => {
+  it('should stage modified and deleted tracked files only', () => {
+    mockedExecFileSync.mockReturnValue('');
+
+    stageTrackedChanges();
+
+    expect(mockedExecFileSync).toHaveBeenCalledWith('git', ['add', '--update'], { stdio: 'inherit' });
+  });
+});
+
+describe('commitChanges with edit', () => {
+  it('should open the editor with the message pre-filled', () => {
+    mockedExecFileSync.mockReturnValue('');
+
+    commitChanges('feat: draft', { edit: true });
+
+    expect(mockedExecFileSync).toHaveBeenCalledWith('git', ['commit', '--edit', '-m', 'feat: draft'], {
+      stdio: 'inherit',
+    });
+  });
+});
+
+describe('getRepoRoot', () => {
+  it('should return the top of the working tree', () => {
+    mockedExecFileSync.mockReturnValue('/path/to/repo\n');
+
+    expect(getRepoRoot()).toBe('/path/to/repo');
+    expect(mockedExecFileSync).toHaveBeenCalledWith(
+      'git',
+      ['rev-parse', '--show-toplevel'],
+      expect.objectContaining({ encoding: 'utf8' })
+    );
+  });
+
+  it('should return null outside a repository', () => {
+    mockedExecFileSync.mockImplementation(() => {
+      throw new Error('fatal: not a git repository');
+    });
+
+    expect(getRepoRoot()).toBeNull();
+  });
+});
+
+describe('revisionExists', () => {
+  it('should resolve tags, branches and expressions through rev-parse', () => {
+    mockedExecFileSync.mockImplementation(withRefs(['v1.0.0', 'HEAD~3']) as never);
+
+    expect(revisionExists('v1.0.0')).toBe(true);
+    expect(revisionExists('HEAD~3')).toBe(true);
+    expect(revisionExists('v9.9.9')).toBe(false);
+  });
+});
+
+describe('getLatestTag', () => {
+  it('should return the most recent reachable tag', () => {
+    mockedExecFileSync.mockReturnValue('v1.2.0\n');
+
+    expect(getLatestTag()).toBe('v1.2.0');
+    expect(mockedExecFileSync).toHaveBeenCalledWith(
+      'git',
+      ['describe', '--tags', '--abbrev=0'],
+      expect.objectContaining({ encoding: 'utf8' })
+    );
+  });
+
+  it('should return null when the repository has no tags', () => {
+    mockedExecFileSync.mockImplementation(() => {
+      throw new Error('fatal: No names found, cannot describe anything.');
+    });
+
+    expect(getLatestTag()).toBeNull();
+  });
+
+  it('should return null for empty output', () => {
+    mockedExecFileSync.mockReturnValue('\n');
+
+    expect(getLatestTag()).toBeNull();
+  });
+});
+
+describe('getCommitLog', () => {
+  it('should ask for subjects and bodies without merges', () => {
+    mockedExecFileSync.mockReturnValue('abc1234 feat: a\nbody\n\n\n\ndef5678 fix: b\n\n');
+
+    const result = getCommitLog('v1.0.0..HEAD');
+
+    expect(mockedExecFileSync).toHaveBeenCalledWith(
+      'git',
+      ['log', 'v1.0.0..HEAD', '--no-merges', '--pretty=format:%h %s%n%b%n'],
+      expect.objectContaining({ encoding: 'utf8' })
+    );
+    // Runs of blank lines collapse to one separator and the result is trimmed.
+    expect(result).toBe('abc1234 feat: a\nbody\n\ndef5678 fix: b');
+  });
+});
+
+describe('getEditor', () => {
+  it('should return the editor git would use', () => {
+    mockedExecFileSync.mockReturnValue('code --wait\n');
+
+    expect(getEditor()).toBe('code --wait');
+    expect(mockedExecFileSync).toHaveBeenCalledWith(
+      'git',
+      ['var', 'GIT_EDITOR'],
+      expect.objectContaining({ encoding: 'utf8' })
+    );
+  });
+
+  it('should return null when git cannot say', () => {
+    mockedExecFileSync.mockImplementation(() => {
+      throw new Error('fatal');
+    });
+
+    expect(getEditor()).toBeNull();
   });
 });

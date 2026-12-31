@@ -3,42 +3,19 @@
  *
  * @author Edwin Menjivar
  * @copyright © 2024 Edwin Menjivar
- * @description Handles AI-powered commit message generation using OpenAI's GPT models
+ * @description Prompts and the OpenAI client; every model call goes through here
  */
 
 import OpenAI from 'openai';
 import * as dotenv from 'dotenv';
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import { redactSecrets, findSensitivePaths } from './redact';
 import { filterDiff, configuredExcludes } from './diff';
+import { getConfig, userConfigPath } from './config';
+import { cleanCommitMessage, parseBranchSuggestions } from './message';
 
-// Models reject oversized requests outright, so trim very large diffs rather
-// than letting the whole command fail on a big branch.
-const MAX_DIFF_CHARS = 48_000;
-
-const DEFAULT_MODEL = 'gpt-4o-mini';
-
-// Local models on modest hardware can take a while on a large diff, so this is
-// generous. AI_COMMIT_TIMEOUT_MS overrides it.
-const DEFAULT_TIMEOUT_MS = 120_000;
-
-const getTimeoutMs = (): number => {
-  const value = Number(process.env.AI_COMMIT_TIMEOUT_MS);
-  return Number.isFinite(value) && value > 0 ? value : DEFAULT_TIMEOUT_MS;
-};
-
-const getBaseUrl = (): string => process.env.OPENAI_API_BASE || 'https://api.openai.com/v1';
-
-/**
- * Per-user config file, for a globally installed CLI that has no "project
- * root" to put a .env in. Honours XDG_CONFIG_HOME, defaulting to ~/.config.
- */
-export const userConfigPath = (): string => {
-  const configHome = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
-  return path.join(configHome, 'ai-commit', '.env');
-};
+export { userConfigPath } from './config';
 
 // Every file that exists is loaded, most specific first. dotenv never
 // overrides a value that is already set, so variables exported in the shell
@@ -81,11 +58,13 @@ const getClient = (): OpenAI => {
       );
     }
 
+    const { apiBase, timeoutMs } = getConfig();
+
     client = new OpenAI({
       apiKey,
-      // Set OPENAI_API_BASE to point at a local or self-hosted OpenAI-compatible server.
-      baseURL: process.env.OPENAI_API_BASE || undefined,
-      timeout: getTimeoutMs(),
+      // Point OPENAI_API_BASE at a local or self-hosted OpenAI-compatible server.
+      baseURL: apiBase,
+      timeout: timeoutMs,
       maxRetries: 2,
     });
   }
@@ -98,24 +77,17 @@ export const resetClient = (): void => {
   client = undefined;
 };
 
-const getModel = (): string => {
-  return process.env.OPENAI_MODEL || DEFAULT_MODEL;
+/** Trim text to a size the model will accept, noting that it was shortened. */
+const truncate = (text: string, limit: number, label = 'diff'): string => {
+  if (text.length <= limit) return text;
+
+  const omitted = text.length - limit;
+  return `${text.slice(0, limit)}\n\n[${label} truncated: ${omitted} more characters omitted]`;
 };
-
-/** Trim a diff to a size the model will accept, noting that it was shortened. */
-const truncateDiff = (diff: string): string => {
-  if (diff.length <= MAX_DIFF_CHARS) return diff;
-
-  const omitted = diff.length - MAX_DIFF_CHARS;
-  return `${diff.slice(0, MAX_DIFF_CHARS)}\n\n[diff truncated: ${omitted} more characters omitted]`;
-};
-
-/** True unless the user has explicitly opted out of redaction. */
-const redactionEnabled = (): boolean => process.env.AI_COMMIT_DISABLE_REDACTION !== '1';
 
 /** Leave generated files (lockfiles, bundles, source maps) out of the diff. */
 const excludeGeneratedFiles = (diff: string): string => {
-  const { text, omitted } = filterDiff(diff, configuredExcludes());
+  const { text, omitted } = filterDiff(diff, configuredExcludes(getConfig()));
 
   if (omitted.length > 0) {
     console.warn(
@@ -134,11 +106,12 @@ const excludeGeneratedFiles = (diff: string): string => {
  * kept portion of an oversized diff.
  */
 const prepareDiff = (rawDiff: string): string => {
+  const { disableRedaction, maxDiffChars } = getConfig();
   const diff = excludeGeneratedFiles(rawDiff);
 
-  if (!redactionEnabled()) {
+  if (disableRedaction) {
     console.warn('⚠️  Secret redaction is disabled (AI_COMMIT_DISABLE_REDACTION=1).');
-    return truncateDiff(diff);
+    return truncate(diff, maxDiffChars);
   }
 
   const sensitive = findSensitivePaths(diff);
@@ -154,7 +127,7 @@ const prepareDiff = (rawDiff: string): string => {
     console.warn(`🔒 Redacted ${count} possible secret${count === 1 ? '' : 's'} before sending the diff.`);
   }
 
-  return truncateDiff(text);
+  return truncate(text, maxDiffChars);
 };
 
 /**
@@ -173,19 +146,19 @@ export const describeApiError = (error: unknown): Error => {
   const status = err.status;
   const code = err.code ?? err.cause?.code;
   const kind = err.constructor?.name;
-  const base = getBaseUrl();
+  const { apiBase: base, model, timeoutMs } = getConfig();
 
   if (status === 401) {
     return new Error('The API rejected the key (401 Unauthorized). Check OPENAI_API_KEY.');
   }
   if (status === 403) {
     return new Error(
-      `The API refused the request (403 Forbidden). The key may not have access to model "${getModel()}".`
+      `The API refused the request (403 Forbidden). The key may not have access to model "${model}".`
     );
   }
   if (status === 404) {
     return new Error(
-      `Model "${getModel()}" was not found at ${base} (404). Check OPENAI_MODEL, or pull the model if you run a local server.`
+      `Model "${model}" was not found at ${base} (404). Check OPENAI_MODEL, or pull the model if you run a local server.`
     );
   }
   if (status === 429) {
@@ -198,7 +171,7 @@ export const describeApiError = (error: unknown): Error => {
   }
   if (kind === 'APIConnectionTimeoutError') {
     return new Error(
-      `The request to ${base} timed out after ${getTimeoutMs()} ms. Set AI_COMMIT_TIMEOUT_MS to wait longer, or try a smaller diff.`
+      `The request to ${base} timed out after ${timeoutMs} ms. Set AI_COMMIT_TIMEOUT_MS to wait longer, or try a smaller diff.`
     );
   }
   if (kind === 'APIConnectionError' || code === 'ECONNREFUSED' || code === 'ENOTFOUND') {
@@ -208,6 +181,11 @@ export const describeApiError = (error: unknown): Error => {
   return error instanceof Error ? error : new Error(String(error));
 };
 
+const SYSTEM_PROMPT =
+  'You are an experienced software engineer helping with git. ' +
+  'Base everything you write on the diff and commits you are given and never invent changes. ' +
+  'Reply with the requested text only: no preamble, no commentary, no code fences around the whole answer.';
+
 /** Send a prompt and return the trimmed text of the first choice. */
 const complete = async (
   prompt: string,
@@ -216,8 +194,11 @@ const complete = async (
   let response;
   try {
     response = await getClient().chat.completions.create({
-      model: getModel(),
-      messages: [{ role: 'user', content: prompt }],
+      model: getConfig().model,
+      messages: [
+        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'user', content: prompt },
+      ],
       temperature: options.temperature,
       max_tokens: options.maxTokens,
     });
@@ -228,18 +209,36 @@ const complete = async (
   return response.choices?.[0]?.message?.content?.trim() || '';
 };
 
+/** "Write it in Spanish" when a language is configured; prose only, identifiers stay as they are. */
+const languageInstruction = (): string => {
+  const { language } = getConfig();
+  return language
+    ? `Write all prose in ${language}. Keep identifiers, commit types and scopes as they are.\n`
+    : '';
+};
+
 export const generateCommitMessage = async (diff: string): Promise<string> => {
-  const prompt = `Generate a concise, conventional commit message for the following git diff. Follow the format: type(scope): description
+  const { body, scopes, instructions } = getConfig();
 
-Examples:
-- feat(auth): add user login functionality
-- fix(ui): resolve button alignment issue
-- docs(readme): update installation instructions
+  const bodyRules = body
+    ? `- After the subject, leave one blank line and write a body explaining what changed and why, as short bullet points starting with "- ". Skip the body for trivial changes.\n`
+    : `- Reply with the subject line only.\n`;
+  const scopeRule =
+    scopes.length > 0 ? `- Prefer one of these scopes when it fits: ${scopes.join(', ')}.\n` : '';
+  const extra = instructions ? `\nAdditional instructions:\n${instructions}\n` : '';
 
+  const prompt = `Generate a concise, conventional commit message for the following git diff.
+
+Rules:
+- Subject line format: type(scope): description, e.g. feat(auth): add password reset flow
+- Types: feat, fix, docs, style, refactor, perf, test, build, ci, chore. The scope is optional.
+- Imperative mood, lowercase, no trailing period, at most 72 characters.
+${scopeRule}${bodyRules}${languageInstruction()}${extra}
 Git diff:
 ${prepareDiff(diff)}`;
 
-  return complete(prompt, { temperature: 0.7, maxTokens: 100 });
+  const raw = await complete(prompt, { temperature: 0.7, maxTokens: body ? 400 : 100 });
+  return cleanCommitMessage(raw, { body });
 };
 
 export const generatePRDescription = async (
@@ -264,7 +263,7 @@ Please create a well-structured PR description with:
 4. Any breaking changes (if applicable)
 5. Testing notes (if relevant)
 
-Format it in Markdown and make it professional but concise.`;
+${languageInstruction()}Format it in Markdown and make it professional but concise.`;
 
   return complete(prompt, { temperature: 0.7, maxTokens: 800 });
 };
@@ -285,14 +284,14 @@ If the code looks good, mention the positive aspects.
 Git diff:
 ${prepareDiff(diff)}
 
-Please structure your review with clear sections and be constructive in your feedback.`;
+${languageInstruction()}Please structure your review with clear sections and be constructive in your feedback.`;
 
   // Lower temperature for more focused, consistent reviews
   return complete(prompt, { temperature: 0.3, maxTokens: 1000 });
 };
 
 export const generateBranchNameSuggestions = async (diff: string): Promise<string[]> => {
-  const prompt = `Based on the following git diff, suggest 3 conventional branch names. 
+  const prompt = `Based on the following git diff, suggest 3 conventional branch names.
 Follow the format: type/description (e.g., feat/user-authentication, fix/login-bug, docs/api-update).
 
 Rules:
@@ -308,10 +307,25 @@ Return exactly 3 branch name suggestions, one per line, with no numbering or bul
 
   const suggestions = await complete(prompt, { temperature: 0.7, maxTokens: 150 });
 
-  // Parse the suggestions - split by newlines and clean up
-  return suggestions
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-    .slice(0, 3); // Ensure we only return 3
+  return parseBranchSuggestions(suggestions, 3);
+};
+
+/**
+ * Summarise a commit log as a Keep a Changelog section. Only commit subjects
+ * and bodies are sent, never the diff, so this stays cheap on a long range.
+ */
+export const generateChangelog = async (commitLog: string, range: string): Promise<string> => {
+  const prompt = `Write a changelog section for the commits below (range: ${range}), in the Keep a Changelog style.
+
+Rules:
+- Start with the heading "## [Unreleased]" and no other title.
+- Group entries under the subheadings "### Added", "### Changed", "### Deprecated", "### Removed", "### Fixed" and "### Security", in that order. Leave out any subheading that would be empty.
+- One bullet per user-facing change, written for the people who use the software, not for the developers. Merge commits that belong to the same change into one bullet.
+- Leave out internal-only changes (formatting, refactors with no behaviour change, dependency bumps, CI tweaks) unless they affect users.
+- Do not invent changes that are not in the commits.
+${languageInstruction()}
+Commits:
+${truncate(commitLog, getConfig().maxDiffChars, 'commit log')}`;
+
+  return complete(prompt, { temperature: 0.3, maxTokens: 1200 });
 };

@@ -12,6 +12,8 @@ import * as prModule from '../lib/pr';
 import * as reviewModule from '../lib/review';
 import * as branchModule from '../lib/branch';
 import * as hookModule from '../lib/hook';
+import * as changelogModule from '../lib/changelog';
+import * as configModule from '../lib/config';
 import { parseArgs, runCommit, run, showHelp } from '../bin/ai-commit';
 
 // Mock all dependencies
@@ -26,6 +28,8 @@ jest.mock('../lib/hook', () => ({
   ...jest.requireActual('../lib/hook'),
   runHookCommand: jest.fn(),
 }));
+jest.mock('../lib/changelog');
+jest.mock('../lib/config');
 
 const mockGit = gitModule as jest.Mocked<typeof gitModule>;
 const mockAi = aiModule as jest.Mocked<typeof aiModule>;
@@ -34,6 +38,8 @@ const mockPr = prModule as jest.Mocked<typeof prModule>;
 const mockReview = reviewModule as jest.Mocked<typeof reviewModule>;
 const mockBranch = branchModule as jest.Mocked<typeof branchModule>;
 const mockHook = hookModule as jest.Mocked<typeof hookModule>;
+const mockChangelog = changelogModule as jest.Mocked<typeof changelogModule>;
+const mockConfig = configModule as jest.Mocked<typeof configModule>;
 
 const mockConsoleLog = jest.spyOn(console, 'log').mockImplementation();
 const mockConsoleError = jest.spyOn(console, 'error').mockImplementation();
@@ -49,6 +55,8 @@ describe('CLI', () => {
     mockPr.generatePRDescription.mockResolvedValue();
     mockReview.performCodeReview.mockResolvedValue();
     mockBranch.suggestBranchName.mockResolvedValue();
+    mockChangelog.generateChangelog.mockResolvedValue();
+    mockConfig.describeConfig.mockReturnValue('OPENAI_MODEL gpt-4o-mini default');
   });
 
   afterEach(() => {
@@ -62,14 +70,19 @@ describe('CLI', () => {
         model: undefined,
         print: false,
         yes: false,
+        all: false,
+        edit: false,
         hookAction: undefined,
         showVersion: false,
       });
     });
 
-    it.each(['commit', 'pr', 'review', 'branch', 'help'])('should parse the %s command', (cmd) => {
-      expect(parseArgs([cmd]).command).toBe(cmd);
-    });
+    it.each(['commit', 'pr', 'review', 'branch', 'changelog', 'config', 'help'])(
+      'should parse the %s command',
+      (cmd) => {
+        expect(parseArgs([cmd]).command).toBe(cmd);
+      }
+    );
 
     it.each(['--help', '-h'])('should treat %s as the help command', (flag) => {
       expect(parseArgs([flag]).command).toBe('help');
@@ -217,6 +230,82 @@ describe('CLI', () => {
     });
   });
 
+  describe('parseArgs: commit flags', () => {
+    it.each(['--all', '-a'])('should parse %s', (flag) => {
+      expect(parseArgs([flag])).toMatchObject({ command: 'commit', all: true });
+    });
+
+    it.each(['--edit', '-e'])('should parse %s', (flag) => {
+      expect(parseArgs([flag])).toMatchObject({ command: 'commit', edit: true });
+    });
+
+    it('should parse --body and --no-body', () => {
+      expect(parseArgs(['--body']).body).toBe(true);
+      expect(parseArgs(['--no-body']).body).toBe(false);
+      expect(parseArgs([]).body).toBeUndefined();
+    });
+
+    it('should let the last of --body/--no-body win', () => {
+      expect(parseArgs(['--body', '--no-body']).body).toBe(false);
+    });
+
+    it('should combine --all with --yes', () => {
+      expect(parseArgs(['-a', '-y'])).toMatchObject({ all: true, yes: true });
+      expect(parseArgs(['-a', '-y']).error).toBeUndefined();
+    });
+
+    it.each(['--all', '--edit', '--body', '--no-body'])('should reject %s with the pr command', (flag) => {
+      expect(parseArgs(['pr', flag]).error).toMatch(/only appl(y|ies) to the commit command/);
+    });
+
+    it('should reject --yes with --edit', () => {
+      expect(parseArgs(['--yes', '--edit']).error).toBe(
+        '--edit and --yes cannot be combined: pick one way to confirm the message'
+      );
+    });
+
+    it('should reject --edit with --print', () => {
+      expect(parseArgs(['--edit', '--print']).error).toBe(
+        '--edit and --print cannot be combined: --print never commits'
+      );
+    });
+  });
+
+  describe('parseArgs: changelog flags', () => {
+    it('should parse --from and --to', () => {
+      expect(parseArgs(['changelog', '--from', 'v1.0.0', '--to', 'v1.1.0'])).toMatchObject({
+        command: 'changelog',
+        from: 'v1.0.0',
+        to: 'v1.1.0',
+      });
+    });
+
+    it('should accept --print with changelog', () => {
+      const result = parseArgs(['changelog', '--print']);
+
+      expect(result.print).toBe(true);
+      expect(result.error).toBeUndefined();
+    });
+
+    it('should require a value for --from', () => {
+      expect(parseArgs(['changelog', '--from']).error).toMatch(/--from requires a git ref/);
+      expect(parseArgs(['changelog', '--from', '--print']).error).toMatch(/--from requires a git ref/);
+    });
+
+    it('should reject --from and --to with other commands', () => {
+      expect(parseArgs(['--from', 'v1']).error).toBe('--from and --to only apply to the changelog command');
+      expect(parseArgs(['pr', '--to', 'HEAD']).error).toBe(
+        '--from and --to only apply to the changelog command'
+      );
+    });
+  });
+
+  describe('parseArgs: config command', () => {
+    it('should reject --print with config', () => {
+      expect(parseArgs(['config', '--print']).error).toBe('--print does not apply to the config command');
+    });
+  });
+
   describe('runCommit', () => {
     it('should generate a message and commit it', async () => {
       await runCommit();
@@ -241,6 +330,50 @@ describe('CLI', () => {
       await expect(regenerate()).resolves.toBe('feat: second');
       expect(mockAi.generateCommitMessage).toHaveBeenCalledTimes(2);
       expect(mockAi.generateCommitMessage).toHaveBeenLastCalledWith('diff --git a/file.js b/file.js\n+test');
+    });
+
+    it('should offer an edit callback that hands the message to the editor', async () => {
+      await runCommit();
+
+      const { edit } = mockFormatter.confirmCommitMessage.mock.calls[0][1] as { edit: (m: string) => void };
+      edit('feat: tweaked');
+
+      expect(mockGit.commitChanges).toHaveBeenCalledWith('feat: tweaked', { edit: true });
+    });
+
+    describe('with --all', () => {
+      it('should stage tracked changes before reading the diff', async () => {
+        await runCommit({ all: true });
+
+        expect(mockGit.stageTrackedChanges).toHaveBeenCalled();
+        const stageOrder = mockGit.stageTrackedChanges.mock.invocationCallOrder[0];
+        const diffOrder = mockGit.getStagedDiff.mock.invocationCallOrder[0];
+        expect(stageOrder).toBeLessThan(diffOrder);
+      });
+
+      it('should not stage anything without the flag', async () => {
+        await runCommit();
+
+        expect(mockGit.stageTrackedChanges).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('with --edit', () => {
+      it('should open the editor with the generated message instead of prompting', async () => {
+        await runCommit({ edit: true });
+
+        expect(mockFormatter.confirmCommitMessage).not.toHaveBeenCalled();
+        expect(mockGit.commitChanges).toHaveBeenCalledWith('feat: add test', { edit: true });
+      });
+    });
+
+    it('should show only the subject line when committing a message with a body via --yes', async () => {
+      mockAi.generateCommitMessage.mockResolvedValue('feat: add test\n\n- details');
+
+      await runCommit({ yes: true });
+
+      expect(mockConsoleLog).toHaveBeenCalledWith('🤖 Committing with message: "feat: add test"');
+      expect(mockGit.commitChanges).toHaveBeenCalledWith('feat: add test\n\n- details');
     });
 
     describe('with --yes', () => {
@@ -396,6 +529,41 @@ describe('CLI', () => {
       await run(command, { print: true });
 
       expect(getMock()).toHaveBeenCalledWith({ print: true });
+    });
+
+    it('should route changelog with its range', async () => {
+      await run('changelog', { print: true, from: 'v1.0.0', to: 'HEAD' });
+
+      expect(mockChangelog.generateChangelog).toHaveBeenCalledWith({
+        print: true,
+        from: 'v1.0.0',
+        to: 'HEAD',
+      });
+    });
+
+    it('should refuse to run changelog outside a git repository', async () => {
+      mockGit.isGitRepository.mockReturnValue(false);
+
+      await run('changelog');
+
+      expect(mockChangelog.generateChangelog).not.toHaveBeenCalled();
+      expect(mockProcessExit).toHaveBeenCalledWith(1);
+    });
+
+    it('should print the configuration report for config', async () => {
+      await run('config');
+
+      expect(mockConfig.describeConfig).toHaveBeenCalled();
+      expect(mockConsoleLog).toHaveBeenCalledWith('OPENAI_MODEL gpt-4o-mini default');
+    });
+
+    it('should show the configuration outside a git repository', async () => {
+      mockGit.isGitRepository.mockReturnValue(false);
+
+      await run('config');
+
+      expect(mockConfig.describeConfig).toHaveBeenCalled();
+      expect(mockProcessExit).not.toHaveBeenCalled();
     });
 
     it('should route hook to the hook command with its action', async () => {
