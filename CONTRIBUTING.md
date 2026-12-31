@@ -45,7 +45,8 @@ Prettier and ESLint are the source of truth, so there is little to remember. Bey
 
 - Prefer small, pure functions in `lib/`; keep terminal I/O in `formatter.ts` and `prompt.ts`.
 - Never build git commands from strings. Pass arguments as an array (see `lib/git.ts`), so user input is never interpreted by a shell.
-- Anything sent to a model must go through `prepareDiff` in `lib/ai.ts`, so secret redaction and size limits apply.
+- Any diff sent to a model must go through `prepareDiff` in `lib/ai.ts`, so secret redaction and size limits apply. Read settings through `getConfig()` in `lib/config.ts` rather than `process.env`, so config files and flags are honoured.
+- Clean model output with the helpers in `lib/message.ts` before showing or committing it; models wrap answers in fences and quotes more often than you would think.
 - Comments should explain why, not what. If a line needs a comment to say what it does, consider renaming or restructuring instead.
 
 ## Reporting bugs and requesting features

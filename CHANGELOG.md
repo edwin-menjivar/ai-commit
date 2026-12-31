@@ -8,7 +8,15 @@ This will be the first published release.
 
 ### Added
 
-- `commit` generates a conventional commit message for the staged diff and lets you accept, rewrite, regenerate or abandon it.
+- `commit` generates a conventional commit message for the staged diff and lets you accept, rewrite, regenerate, open in your editor or abandon it.
+- `--body` (or `AI_COMMIT_BODY=1`) asks for a short body under the subject for non-trivial changes; `--no-body` turns it off for one run.
+- `--all` stages every change to tracked files before generating, like `git commit -a`; `--edit` opens the editor with the suggestion in place instead of asking.
+- `changelog` summarises the commits since the latest tag (or any `--from`/`--to` range) as a Keep a Changelog section, sending only commit subjects and bodies.
+- `config` prints every setting, its value and where it came from, with the API key masked.
+- Settings can live in `.ai-commit.json` at the repository root (shared with the team) or `~/.config/ai-commit/config.json`: model, language, preferred scopes, extra instructions, commit bodies, excluded files and more. A file that holds an API key is refused.
+- `AI_COMMIT_LANGUAGE` writes commit messages, PR descriptions, reviews and changelogs in another language while keeping types, scopes and identifiers as they are. `AI_COMMIT_SCOPES` and `AI_COMMIT_INSTRUCTIONS` steer the commit message prompt. `AI_COMMIT_MAX_DIFF_CHARS` adjusts the truncation limit.
+- Model output is cleaned before use: code fences, wrapping quotes and labels such as "Commit message:" are stripped, and branch suggestions tolerate numbering and bullets.
+- Prompts to save a PR description, review or changelog, and the branch picker, now end cleanly when stdin is not a terminal instead of hanging. The PR prompt's "edit" choice opens the saved file in your git editor.
 - `pr` writes a pull request description from the branch's commits and diff.
 - `review` performs a code review of the staged changes.
 - `branch` suggests conventional branch names from the working changes and creates the chosen one.

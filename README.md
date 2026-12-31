@@ -18,11 +18,13 @@ Accept this message? [Y]es / [n]o, write my own / [r]egenerate / [q]uit:
 
 ## Features
 
-- **Commit messages**: `ai-commit` turns the staged diff into a `type(scope): description` message you can accept, rewrite, regenerate or abandon. `--yes` skips the question.
+- **Commit messages**: `ai-commit` turns the staged diff into a `type(scope): description` message you can accept, rewrite, regenerate, polish in your editor or abandon. `--yes` skips the question, `--all` stages tracked changes first, `--body` adds an explanatory body.
 - **Git hook**: `ai-commit hook install` makes every `git commit` open the editor with a suggested message already filled in.
 - **Pull request descriptions**: `ai-commit pr` summarises the branch's commits and diff into a structured, Markdown PR description.
 - **Code review**: `ai-commit review` reviews the staged changes for bugs, security issues, performance and style before you commit.
 - **Branch names**: `ai-commit branch` suggests conventional branch names from your working changes and creates the one you pick.
+- **Changelogs**: `ai-commit changelog` turns the commits since your last tag into a Keep a Changelog section.
+- **Your conventions**: a `.ai-commit.json` in the repository sets the language, preferred scopes, extra instructions and whether messages get a body, so the whole team gets the same style.
 - **Scriptable**: `--print` writes the result to stdout for any command, so it works in hooks, editors, scripts and CI.
 - **Secret redaction**: credentials are stripped from diffs before anything leaves your machine, and you are warned when a diff touches `.env` or key files.
 - **Lean diffs**: lockfiles, minified bundles and source maps are left out of what is sent, so the model sees your change and not three thousand lines of `package-lock.json`.
@@ -56,13 +58,16 @@ To uninstall: `npm uninstall -g @edwin-menjivar/ai-commit` (or `npm unlink -g @e
 
 ## Configuration
 
-Settings are read from, in order of precedence:
+Credentials and settings are read from, in order of precedence:
 
-1. Variables exported in your shell
-2. `.env` in the current directory
-3. `~/.config/ai-commit/.env` (or `$XDG_CONFIG_HOME/ai-commit/.env`)
+1. Command-line flags (`--model`, `--body`, `--no-body`)
+2. Variables exported in your shell
+3. `.env` in the current directory
+4. `~/.config/ai-commit/.env` (or `$XDG_CONFIG_HOME/ai-commit/.env`)
+5. `.ai-commit.json` at the repository root (settings only, see [Project settings](#project-settings))
+6. `~/.config/ai-commit/config.json` (settings only)
 
-The per-user file is the easiest for a globally installed CLI:
+`ai-commit config` prints every setting, its value and where it came from, so you can see what is in effect. The per-user `.env` is the easiest place for the key with a globally installed CLI:
 
 ```bash
 mkdir -p ~/.config/ai-commit
@@ -79,8 +84,45 @@ chmod 600 ~/.config/ai-commit/.env
 | `AI_COMMIT_EXCLUDE`           | no       |                             | Comma-separated globs for extra files to leave out of the diff, e.g. `dist/**,*.snap`. See [Lean diffs](#lean-diffs).                 |
 | `AI_COMMIT_DISABLE_EXCLUDES`  | no       |                             | Set to `1` to send every file, lockfiles included.                                                                                    |
 | `AI_COMMIT_DISABLE_REDACTION` | no       |                             | Set to `1` to send diffs without stripping secrets. Not recommended.                                                                  |
+| `AI_COMMIT_BODY`              | no       |                             | Set to `1` to ask for a commit body as well as a subject. `--body` and `--no-body` override it for one run.                           |
+| `AI_COMMIT_LANGUAGE`          | no       |                             | Language for generated prose, e.g. `Spanish`. Commit types, scopes and identifiers stay in English.                                   |
+| `AI_COMMIT_SCOPES`            | no       |                             | Comma-separated scopes the model should prefer, e.g. `api,web,cli`.                                                                   |
+| `AI_COMMIT_INSTRUCTIONS`      | no       |                             | Free-form instructions appended to the commit message prompt.                                                                         |
+| `AI_COMMIT_MAX_DIFF_CHARS`    | no       | `48000`                     | Diffs longer than this are truncated before sending. Raise it for models with large context windows.                                  |
 
 See [`.env.example`](.env.example) for a template.
+
+### Project settings
+
+Anything that is not a credential can also live in a JSON file, which is the right place for conventions the whole team should share. Commit `.ai-commit.json` at the repository root; personal preferences go in `~/.config/ai-commit/config.json`. Keys are the camel-cased names of the settings above:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/edwin-menjivar/ai-commit/main/schema/ai-commit.schema.json",
+  "model": "gpt-4o-mini",
+  "body": true,
+  "language": "English",
+  "scopes": ["api", "web", "cli"],
+  "instructions": "Reference the Jira ticket from the branch name, e.g. PROJ-123, at the end of the subject.",
+  "exclude": ["generated/**", "*.snap"]
+}
+```
+
+| Key                | Type     | Environment equivalent        |
+| ------------------ | -------- | ----------------------------- |
+| `model`            | string   | `OPENAI_MODEL`                |
+| `apiBase`          | string   | `OPENAI_API_BASE`             |
+| `timeoutMs`        | number   | `AI_COMMIT_TIMEOUT_MS`        |
+| `body`             | boolean  | `AI_COMMIT_BODY`              |
+| `language`         | string   | `AI_COMMIT_LANGUAGE`          |
+| `scopes`           | string[] | `AI_COMMIT_SCOPES`            |
+| `instructions`     | string   | `AI_COMMIT_INSTRUCTIONS`      |
+| `exclude`          | string[] | `AI_COMMIT_EXCLUDE`           |
+| `disableExcludes`  | boolean  | `AI_COMMIT_DISABLE_EXCLUDES`  |
+| `disableRedaction` | boolean  | `AI_COMMIT_DISABLE_REDACTION` |
+| `maxDiffChars`     | number   | `AI_COMMIT_MAX_DIFF_CHARS`    |
+
+A config file that contains an API key is refused, so a key can never be committed by accident. Unknown keys produce a warning; a malformed file is an error.
 
 ### Using a local model
 
@@ -105,13 +147,21 @@ Commands:
   pr                Generate a pull request description for the current branch
   review            Review the staged changes
   branch            Suggest branch names from the current changes
+  changelog         Summarise commits since the last tag as a changelog section
   hook <action>     Manage the prepare-commit-msg hook: install, uninstall, show
+  config            Show the effective configuration and where each value comes from
   help              Show help
 
 Options:
   -m, --model <model>  Model to use for this run
   -p, --print          Print the result to stdout and exit, without prompting
   -y, --yes            Commit the generated message without asking (commit only)
+  -a, --all            Stage changes to tracked files first, like git commit -a (commit only)
+  -e, --edit           Open the editor with the generated message instead of asking (commit only)
+      --body           Ask for a commit body as well as a subject line (commit only)
+      --no-body        Subject line only, overriding AI_COMMIT_BODY (commit only)
+      --from <ref>     Start of the changelog range (default: the latest tag)
+      --to <ref>       End of the changelog range (default: HEAD)
   -v, --version        Print the installed version
   -h, --help           Show help
 ```
@@ -122,10 +172,15 @@ Options:
 git add .
 ai-commit                     # or: ai-commit commit
 ai-commit --yes               # commit straight away with the generated message
+ai-commit --all               # stage every change to tracked files first
+ai-commit --body              # subject plus a short body explaining what and why
+ai-commit --edit              # open the editor with the suggestion already in place
 ai-commit --model gpt-4o      # a different model for this run
 ```
 
-You are shown the message and can accept it, type your own, ask for another one, or quit without committing.
+You are shown the message and can accept it, type your own, ask for another one, open it in your editor (`git commit --edit`, so your usual editor and hooks apply), or quit without committing.
+
+With `--body`, or `"body": true` in [`.ai-commit.json`](#project-settings), the model adds a few bullet points under the subject for non-trivial changes and leaves trivial ones at a single line. Set `"language"` to get the description in your team's language while keeping `type(scope)` in English, and `"scopes"` to steer the model towards the scopes your project uses.
 
 ### Git hook
 
@@ -176,6 +231,16 @@ ai-commit branch
 
 Suggests three conventional names such as `feat/user-authentication`, lets you pick one or type your own, and creates and switches to it. If the branch already exists it offers to switch instead.
 
+### Changelogs
+
+```bash
+ai-commit changelog                         # everything since the latest tag
+ai-commit changelog --from v1.2.0 --to v1.3.0
+ai-commit changelog --print >> CHANGELOG.md # append to the changelog in a release script
+```
+
+Collects the subjects and bodies of the commits in the range (merge commits left out; the diff itself is never sent) and writes a `## [Unreleased]` section with `### Added`, `### Changed`, `### Fixed` and the other [Keep a Changelog](https://keepachangelog.com/) groups, aimed at the people who use the software rather than the ones who wrote it. Without a tag the whole history is summarised, which is what a first release needs. Interactively it offers to save the result under `.git/ai-commit/`.
+
 ## Privacy and secret redaction
 
 Diffs, commit lists and branch names are sent to the configured API endpoint. Before a request is made, anything that looks like a credential is replaced with `[REDACTED]`: provider tokens (OpenAI, GitHub, AWS, Google, Slack, Stripe), JSON Web Tokens, private key blocks, credentials embedded in URLs, and `KEY=value` assignments whose name looks secret-ish. The tool also warns when the diff touches files that usually hold credentials (`.env`, `id_rsa`, `*.pem`, `credentials.json`, ...).
@@ -210,6 +275,8 @@ Very large diffs are also truncated before sending so that a big branch does not
 - **`No staged changes detected`**: `commit` and `review` only look at staged changes. Run `git add` first. `branch` uses unstaged changes as well.
 - **The command hangs or exits with no output**: stdin is not a terminal (for example in a script). Use `--print` or `--yes` for non-interactive use.
 - **The hook did nothing**: `ai-commit` must be on the `PATH` that git sees, and the hook only runs for a plain `git commit` without `-m`. Run `ai-commit --print` by hand to see any error.
+- **A setting is not taking effect**: run `ai-commit config`. It lists every setting with the file, variable or flag it came from, and reports a config file it could not parse.
+- **`Could not parse .ai-commit.json`**: the file must be a JSON object; comments are not allowed, but keys starting with `//` or `$` are ignored so you can annotate it.
 
 ## Development
 
@@ -230,6 +297,8 @@ ai-commit/
 ├── bin/ai-commit.ts    # CLI entry point: argument parsing and command routing
 ├── lib/
 │   ├── ai.ts           # Prompts and the OpenAI client; all model calls go through here
+│   ├── config.ts       # Settings from defaults, config files, environment and flags
+│   ├── message.ts      # Cleans model output into a commit message or branch names
 │   ├── redact.ts       # Strips secrets from diffs before they are sent
 │   ├── diff.ts         # Leaves generated files (lockfiles, bundles) out of the diff
 │   ├── git.ts          # Git operations (always argv arrays, never shell strings)
@@ -239,7 +308,9 @@ ai-commit/
 │   ├── pr.ts           # `pr` command
 │   ├── review.ts       # `review` command
 │   ├── branch.ts       # `branch` command
+│   ├── changelog.ts    # `changelog` command
 │   └── hook.ts         # `hook` command: prepare-commit-msg installer
+├── schema/             # JSON Schema for .ai-commit.json
 └── __tests__/          # One test file per module
 ```
 
@@ -247,10 +318,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how to propose changes, and [SECURITY
 
 ## Roadmap
 
-- Custom prompt templates
-- Commit message bodies for larger changes
-- Automated changelog generation
-- Multi-language commit messages
+- Review a whole branch, not only the staged changes
+- Create the pull request directly through `gh` or `glab`
+- Streaming output for slow local models
 
 Ideas and pull requests are welcome; open an issue to discuss anything larger than a small fix.
 
