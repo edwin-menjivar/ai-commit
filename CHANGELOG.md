@@ -4,7 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
-This will be the first published release.
+## [1.0.0] - 2026-12-31
+
+First published release.
 
 ### Added
 
@@ -32,4 +34,5 @@ This will be the first published release.
 - Generated PR descriptions and reviews are saved under `.git/ai-commit/`, never in the working tree.
 - Git is always invoked with an argument array, so commit messages and branch names containing shell metacharacters are safe.
 
-[Unreleased]: https://github.com/edwin-menjivar/ai-commit/commits/main
+[Unreleased]: https://github.com/edwin-menjivar/ai-commit/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/edwin-menjivar/ai-commit/releases/tag/v1.0.0
